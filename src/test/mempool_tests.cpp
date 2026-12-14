@@ -30,25 +30,22 @@ BOOST_AUTO_TEST_CASE(MempoolLookupTest)
     LOCK2(cs_main, pool.cs);
     TestMemPoolEntryHelper entry;
 
-    CMutableTransaction tx = CMutableTransaction();
-    tx.vin = {
-        CTxIn{COutPoint{}, CScript{} << OP_1},
-    };
-    tx.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_1 << OP_EQUAL},
-    };
+    const auto tx{MakeTransactionRef(CTransaction{
+        /*inputs=*/{CTxIn{COutPoint{}, CScript{} << OP_1}},
+        /*outputs=*/{CTxOut{10 * COIN, CScript{} << OP_1 << OP_EQUAL}},
+    })};
 
     // Not in the mempool, so can't find it by txid or wtxid
-    BOOST_CHECK(!pool.get(tx.GetHash()));
-    BOOST_CHECK(!pool.get(CTransaction(tx).GetWitnessHash()));
+    BOOST_CHECK(!pool.get(tx->GetHash()));
+    BOOST_CHECK(!pool.get(tx->GetWitnessHash()));
 
     TryAddToMempool(pool, entry.Fee(1000LL).FromTx(tx));
 
     // Lookup by Txid
-    BOOST_CHECK(pool.get(tx.GetHash()));
+    BOOST_CHECK(pool.get(tx->GetHash()));
 
     // Lookup by Wtxid
-    BOOST_CHECK(pool.get(CTransaction(tx).GetWitnessHash()));
+    BOOST_CHECK(pool.get(tx->GetWitnessHash()));
 }
 
 BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
@@ -58,34 +55,29 @@ BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
     TestMemPoolEntryHelper entry;
     // Parent transaction with three children,
     // and three grand-children:
-    CMutableTransaction txParent;
-    txParent.vin = {
-        CTxIn{COutPoint{}, CScript{} << OP_11},
-    };
-    txParent.vout = {
-        CTxOut{33000LL, CScript{} << OP_11 << OP_EQUAL},
-        CTxOut{33000LL, CScript{} << OP_11 << OP_EQUAL},
-        CTxOut{33000LL, CScript{} << OP_11 << OP_EQUAL},
-    };
-    CMutableTransaction txChild[3];
+    const auto txParent{MakeTransactionRef(CTransaction{
+        /*inputs=*/{CTxIn{COutPoint{}, CScript{} << OP_11}},
+        /*outputs=*/{
+            CTxOut{33000LL, CScript{} << OP_11 << OP_EQUAL},
+            CTxOut{33000LL, CScript{} << OP_11 << OP_EQUAL},
+            CTxOut{33000LL, CScript{} << OP_11 << OP_EQUAL},
+        },
+    })};
+    std::vector<CTransactionRef> txChild;
     for (uint32_t i = 0; i < 3; i++)
     {
-        txChild[i].vin = {
-            CTxIn{COutPoint{txParent.GetHash(), i}, CScript{} << OP_11},
-        };
-        txChild[i].vout = {
-            CTxOut{11000LL, CScript{} << OP_11 << OP_EQUAL},
-        };
+        txChild.push_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{COutPoint{txParent->GetHash(), i}, CScript{} << OP_11}},
+            /*outputs=*/{CTxOut{11000LL, CScript{} << OP_11 << OP_EQUAL}},
+        }));
     }
-    CMutableTransaction txGrandChild[3];
+    std::vector<CTransactionRef> txGrandChild;
     for (int i = 0; i < 3; i++)
     {
-        txGrandChild[i].vin = {
-            CTxIn{COutPoint{txChild[i].GetHash(), 0}, CScript{} << OP_11},
-        };
-        txGrandChild[i].vout = {
-            CTxOut{11000LL, CScript{} << OP_11 << OP_EQUAL},
-        };
+        txGrandChild.push_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{COutPoint{txChild[i]->GetHash(), 0}, CScript{} << OP_11}},
+            /*outputs=*/{CTxOut{11000LL, CScript{} << OP_11 << OP_EQUAL}},
+        }));
     }
 
 
@@ -94,13 +86,13 @@ BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
 
     // Nothing in pool, remove should do nothing:
     unsigned int poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txParent), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txParent, REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize);
 
     // Just the parent:
     TryAddToMempool(testPool, entry.FromTx(txParent));
     poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txParent), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txParent, REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize - 1);
 
     // Parent, children, grandchildren:
@@ -112,18 +104,18 @@ BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
     }
     // Remove Child[0], GrandChild[0] should be removed:
     poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txChild[0]), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txChild[0], REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize - 2);
     // ... make sure grandchild and child are gone:
     poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txGrandChild[0]), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txGrandChild[0], REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize);
     poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txChild[0]), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txChild[0], REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize);
     // Remove parent, all children/grandchildren should go:
     poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txParent), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txParent, REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize - 5);
     BOOST_CHECK_EQUAL(testPool.size(), 0U);
 
@@ -136,7 +128,7 @@ BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
     // Now remove the parent, as might happen if a block-re-org occurs but the parent cannot be
     // put into the mempool (maybe because it is non-standard):
     poolSize = testPool.size();
-    testPool.removeRecursive(CTransaction(txParent), REMOVAL_REASON_DUMMY);
+    testPool.removeRecursive(*txParent, REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize - 6);
     BOOST_CHECK_EQUAL(testPool.size(), 0U);
 }
@@ -147,94 +139,89 @@ BOOST_AUTO_TEST_CASE(MempoolSizeLimitTest)
     LOCK2(cs_main, pool.cs);
     TestMemPoolEntryHelper entry;
 
-    CMutableTransaction tx1 = CMutableTransaction();
-    tx1.vin = {
-        CTxIn{COutPoint{}, CScript{} << OP_1},
-    };
-    tx1.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_1 << OP_EQUAL},
-    };
+    const auto tx1{MakeTransactionRef(CTransaction{
+        /*inputs=*/{CTxIn{COutPoint{}, CScript{} << OP_1}},
+        /*outputs=*/{CTxOut{10 * COIN, CScript{} << OP_1 << OP_EQUAL}},
+    })};
     TryAddToMempool(pool, entry.Fee(1000LL).FromTx(tx1));
 
-    CMutableTransaction tx2 = CMutableTransaction();
-    tx2.vin = {
-        CTxIn{COutPoint{}, CScript{} << OP_2},
-    };
-    tx2.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_2 << OP_EQUAL},
-    };
+    const auto tx2{MakeTransactionRef(CTransaction{
+        /*inputs=*/{CTxIn{COutPoint{}, CScript{} << OP_2}},
+        /*outputs=*/{CTxOut{10 * COIN, CScript{} << OP_2 << OP_EQUAL}},
+    })};
     TryAddToMempool(pool, entry.Fee(500LL).FromTx(tx2));
 
     pool.TrimToSize(pool.DynamicMemoryUsage()); // should do nothing
-    BOOST_CHECK(pool.exists(tx1.GetHash()));
-    BOOST_CHECK(pool.exists(tx2.GetHash()));
+    BOOST_CHECK(pool.exists(tx1->GetHash()));
+    BOOST_CHECK(pool.exists(tx2->GetHash()));
 
     pool.TrimToSize(pool.DynamicMemoryUsage() * 3 / 4); // should remove the lower-feerate transaction
-    BOOST_CHECK(pool.exists(tx1.GetHash()));
-    BOOST_CHECK(!pool.exists(tx2.GetHash()));
+    BOOST_CHECK(pool.exists(tx1->GetHash()));
+    BOOST_CHECK(!pool.exists(tx2->GetHash()));
 
     TryAddToMempool(pool, entry.FromTx(tx2));
-    CMutableTransaction tx3 = CMutableTransaction();
-    tx3.vin = {
-        CTxIn{COutPoint{tx2.GetHash(), 0}, CScript{} << OP_2},
-    };
-    tx3.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_3 << OP_EQUAL},
-    };
+    const auto tx3{MakeTransactionRef(CTransaction{
+        /*inputs=*/{CTxIn{COutPoint{tx2->GetHash(), 0}, CScript{} << OP_2}},
+        /*outputs=*/{CTxOut{10 * COIN, CScript{} << OP_3 << OP_EQUAL}},
+    })};
     TryAddToMempool(pool, entry.Fee(2000LL).FromTx(tx3));
 
     pool.TrimToSize(pool.DynamicMemoryUsage() * 3 / 4); // tx3 should pay for tx2 (CPFP)
-    BOOST_CHECK(!pool.exists(tx1.GetHash()));
-    BOOST_CHECK(pool.exists(tx2.GetHash()));
-    BOOST_CHECK(pool.exists(tx3.GetHash()));
+    BOOST_CHECK(!pool.exists(tx1->GetHash()));
+    BOOST_CHECK(pool.exists(tx2->GetHash()));
+    BOOST_CHECK(pool.exists(tx3->GetHash()));
 
-    pool.TrimToSize(GetVirtualTransactionSize(CTransaction(tx1))); // mempool is limited to tx1's size in memory usage, so nothing fits
-    BOOST_CHECK(!pool.exists(tx1.GetHash()));
-    BOOST_CHECK(!pool.exists(tx2.GetHash()));
-    BOOST_CHECK(!pool.exists(tx3.GetHash()));
+    pool.TrimToSize(GetVirtualTransactionSize(*tx1)); // mempool is limited to tx1's size in memory usage, so nothing fits
+    BOOST_CHECK(!pool.exists(tx1->GetHash()));
+    BOOST_CHECK(!pool.exists(tx2->GetHash()));
+    BOOST_CHECK(!pool.exists(tx3->GetHash()));
 
-    CFeeRate maxFeeRateRemoved(2500, GetVirtualTransactionSize(CTransaction(tx3)) + GetVirtualTransactionSize(CTransaction(tx2)));
+    CFeeRate maxFeeRateRemoved(2500, GetVirtualTransactionSize(*tx3) + GetVirtualTransactionSize(*tx2));
     BOOST_CHECK_EQUAL(pool.GetMinFee(1).GetFeePerK(), maxFeeRateRemoved.GetFeePerK() + DEFAULT_INCREMENTAL_RELAY_FEE);
 
-    CMutableTransaction tx4 = CMutableTransaction();
-    tx4.vin = {
-        CTxIn{COutPoint{}, CScript{} << OP_4},
-        CTxIn{COutPoint{}, CScript{} << OP_4},
-    };
-    tx4.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_4 << OP_EQUAL},
-        CTxOut{10 * COIN, CScript{} << OP_4 << OP_EQUAL},
-    };
+    const auto tx4{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{}, CScript{} << OP_4},
+            CTxIn{COutPoint{}, CScript{} << OP_4},
+        },
+        /*outputs=*/{
+            CTxOut{10 * COIN, CScript{} << OP_4 << OP_EQUAL},
+            CTxOut{10 * COIN, CScript{} << OP_4 << OP_EQUAL},
+        },
+    })};
 
-    CMutableTransaction tx5 = CMutableTransaction();
-    tx5.vin = {
-        CTxIn{COutPoint{tx4.GetHash(), 0}, CScript{} << OP_4},
-        CTxIn{COutPoint{}, CScript{} << OP_5},
-    };
-    tx5.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_5 << OP_EQUAL},
-        CTxOut{10 * COIN, CScript{} << OP_5 << OP_EQUAL},
-    };
+    const auto tx5{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{tx4->GetHash(), 0}, CScript{} << OP_4},
+            CTxIn{COutPoint{}, CScript{} << OP_5},
+        },
+        /*outputs=*/{
+            CTxOut{10 * COIN, CScript{} << OP_5 << OP_EQUAL},
+            CTxOut{10 * COIN, CScript{} << OP_5 << OP_EQUAL},
+        },
+    })};
 
-    CMutableTransaction tx6 = CMutableTransaction();
-    tx6.vin = {
-        CTxIn{COutPoint{tx4.GetHash(), 1}, CScript{} << OP_4},
-        CTxIn{COutPoint{}, CScript{} << OP_6},
-    };
-    tx6.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_6 << OP_EQUAL},
-        CTxOut{10 * COIN, CScript{} << OP_6 << OP_EQUAL},
-    };
+    const auto tx6{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{tx4->GetHash(), 1}, CScript{} << OP_4},
+            CTxIn{COutPoint{}, CScript{} << OP_6},
+        },
+        /*outputs=*/{
+            CTxOut{10 * COIN, CScript{} << OP_6 << OP_EQUAL},
+            CTxOut{10 * COIN, CScript{} << OP_6 << OP_EQUAL},
+        },
+    })};
 
-    CMutableTransaction tx7 = CMutableTransaction();
-    tx7.vin = {
-        CTxIn{COutPoint{tx5.GetHash(), 0}, CScript{} << OP_5},
-        CTxIn{COutPoint{tx6.GetHash(), 0}, CScript{} << OP_6},
-    };
-    tx7.vout = {
-        CTxOut{10 * COIN, CScript{} << OP_7 << OP_EQUAL},
-        CTxOut{10 * COIN, CScript{} << OP_7 << OP_EQUAL},
-    };
+    const auto tx7{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{tx5->GetHash(), 0}, CScript{} << OP_5},
+            CTxIn{COutPoint{tx6->GetHash(), 0}, CScript{} << OP_6},
+        },
+        /*outputs=*/{
+            CTxOut{10 * COIN, CScript{} << OP_7 << OP_EQUAL},
+            CTxOut{10 * COIN, CScript{} << OP_7 << OP_EQUAL},
+        },
+    })};
 
     TryAddToMempool(pool, entry.Fee(700LL).FromTx(tx4));
     auto usage_with_tx4_only = pool.DynamicMemoryUsage();
@@ -247,24 +234,24 @@ BOOST_AUTO_TEST_CASE(MempoolSizeLimitTest)
     // in the mempool since it has a higher feerate than its descendants and
     // should be in its own chunk.
     pool.TrimToSize(pool.DynamicMemoryUsage() - 1);
-    BOOST_CHECK(pool.exists(tx4.GetHash()));
-    BOOST_CHECK(!pool.exists(tx7.GetHash()));
+    BOOST_CHECK(pool.exists(tx4->GetHash()));
+    BOOST_CHECK(!pool.exists(tx7->GetHash()));
 
     // Tx5 and Tx6 may be removed as well because they're in the same chunk as
     // tx7, but this behavior need not be guaranteed.
 
-    if (!pool.exists(tx5.GetHash()))
+    if (!pool.exists(tx5->GetHash()))
         TryAddToMempool(pool, entry.Fee(100LL).FromTx(tx5));
-    if (!pool.exists(tx6.GetHash()))
+    if (!pool.exists(tx6->GetHash()))
         TryAddToMempool(pool, entry.Fee(110LL).FromTx(tx6));
     TryAddToMempool(pool, entry.Fee(900LL).FromTx(tx7));
 
     // If we trim sufficiently, everything but tx4 should be removed.
     pool.TrimToSize(usage_with_tx4_only + 1);
-    BOOST_CHECK(pool.exists(tx4.GetHash()));
-    BOOST_CHECK(!pool.exists(tx5.GetHash()));
-    BOOST_CHECK(!pool.exists(tx6.GetHash()));
-    BOOST_CHECK(!pool.exists(tx7.GetHash()));
+    BOOST_CHECK(pool.exists(tx4->GetHash()));
+    BOOST_CHECK(!pool.exists(tx5->GetHash()));
+    BOOST_CHECK(!pool.exists(tx6->GetHash()));
+    BOOST_CHECK(!pool.exists(tx7->GetHash()));
 
     TryAddToMempool(pool, entry.Fee(100LL).FromTx(tx5));
     TryAddToMempool(pool, entry.Fee(110LL).FromTx(tx6));
@@ -300,14 +287,15 @@ BOOST_AUTO_TEST_CASE(MempoolSizeLimitTest)
 
 inline CTransactionRef make_tx(std::vector<CAmount>&& output_values, std::vector<CTransactionRef>&& inputs=std::vector<CTransactionRef>(), std::vector<uint32_t>&& input_indices=std::vector<uint32_t>())
 {
-    CMutableTransaction tx = CMutableTransaction();
+    std::vector<CTxIn> vin;
     for (size_t i = 0; i < inputs.size(); ++i) {
-        tx.vin.emplace_back(COutPoint{inputs[i]->GetHash(), input_indices.size() > i ? input_indices[i] : 0});
+        vin.emplace_back(COutPoint{inputs[i]->GetHash(), input_indices.size() > i ? input_indices[i] : 0});
     }
+    std::vector<CTxOut> vout;
     for (size_t i = 0; i < output_values.size(); ++i) {
-        tx.vout.emplace_back(output_values[i], CScript{} << OP_11 << OP_EQUAL);
+        vout.emplace_back(output_values[i], CScript{} << OP_11 << OP_EQUAL);
     }
-    return MakeTransactionRef(tx);
+    return MakeTransactionRef(CTransaction{std::move(vin), std::move(vout)});
 }
 
 
