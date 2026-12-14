@@ -339,20 +339,20 @@ BOOST_AUTO_TEST_CASE(tx_invalid)
 
 BOOST_AUTO_TEST_CASE(tx_no_inputs)
 {
-    CMutableTransaction empty;
+    const CTransaction empty{/*inputs=*/{}, /*outputs=*/{}};
 
     TxValidationState state;
-    BOOST_CHECK_MESSAGE(!CheckTransaction(CTransaction(empty), state), "Transaction with no inputs should be invalid.");
+    BOOST_CHECK_MESSAGE(!CheckTransaction(empty, state), "Transaction with no inputs should be invalid.");
     BOOST_CHECK(state.GetRejectReason() == "bad-txns-vin-empty");
 }
 
 BOOST_AUTO_TEST_CASE(tx_oversized)
 {
     auto createTransaction =[](size_t payloadSize) {
-        CMutableTransaction tx;
-        tx.vin.resize(1);
-        tx.vout.emplace_back(1, CScript() << OP_RETURN << std::vector<unsigned char>(payloadSize));
-        return CTransaction(tx);
+        return CTransaction{
+            /*inputs=*/{CTxIn{}},
+            /*outputs=*/{CTxOut{1, CScript() << OP_RETURN << std::vector<unsigned char>(payloadSize)}},
+        };
     };
     const auto maxTransactionSize = MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR;
     const auto oversizedTransactionBaseSize = ::GetSerializeSize(TX_NO_WITNESS(createTransaction(maxTransactionSize))) - maxTransactionSize;
@@ -395,18 +395,19 @@ BOOST_AUTO_TEST_CASE(test_Get)
     std::vector<CMutableTransaction> dummyTransactions =
         SetupDummyInputs(keystore, coins, {11*CENT, 50*CENT, 21*CENT, 22*CENT});
 
-    CMutableTransaction t1;
-    t1.vin = {
-        CTxIn{COutPoint{dummyTransactions[0].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0)},
-        CTxIn{COutPoint{dummyTransactions[1].GetHash(), 0}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
-        CTxIn{COutPoint{dummyTransactions[1].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
-    };
-    t1.vout = {
-        CTxOut{90 * CENT, CScript{} << OP_1},
-        CTxOut{},
+    const CTransaction t1{
+        /*inputs=*/{
+            CTxIn{COutPoint{dummyTransactions[0].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0)},
+            CTxIn{COutPoint{dummyTransactions[1].GetHash(), 0}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
+            CTxIn{COutPoint{dummyTransactions[1].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
+        },
+        /*outputs=*/{
+            CTxOut{90 * CENT, CScript{} << OP_1},
+            CTxOut{},
+        },
     };
 
-    BOOST_CHECK(ValidateInputsStandardness(CTransaction(t1), coins).IsValid());
+    BOOST_CHECK(ValidateInputsStandardness(t1, coins).IsValid());
 }
 
 static void CreateCreditAndSpend(const FillableSigningProvider& keystore, const CScript& outscript, CTransactionRef& output, CMutableTransaction& input, bool success = true)
@@ -857,31 +858,39 @@ BOOST_AUTO_TEST_CASE(getlegacysigopcount_inaccurate_test)
     // undercount, letting a block over the sigop limit through.
     const CScript multisig{CScript() << OP_1 << OP_CHECKMULTISIG};
 
-    CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint{}, multisig);
-    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction{mtx}), MAX_PUBKEYS_PER_MULTISIG);
+    const CTransaction tx_sigops_in{
+        /*inputs=*/{CTxIn{COutPoint{}, multisig}},
+        /*outputs=*/{},
+    };
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(tx_sigops_in), MAX_PUBKEYS_PER_MULTISIG);
 
-    mtx.vout.emplace_back(0, multisig);
-    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction{mtx}), 2 * MAX_PUBKEYS_PER_MULTISIG);
+    const CTransaction tx_sigops_in_out{
+        /*inputs=*/{CTxIn{COutPoint{}, multisig}},
+        /*outputs=*/{CTxOut{0, multisig}},
+    };
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(tx_sigops_in_out), 2 * MAX_PUBKEYS_PER_MULTISIG);
 }
 
 BOOST_AUTO_TEST_CASE(checktxinputs_invalid_transactions_test)
 {
     auto check_invalid{[](const std::vector<CAmount>& input_values, CAmount output_value, bool coinbase, int spend_height, TxValidationResult expected_result, std::string_view expected_reason) {
         CCoinsViewCache inputs{&CoinsViewEmpty::Get()};
-        CMutableTransaction mtx;
+        std::vector<CTxIn> vin;
         const auto txid{Txid::FromUint256(uint256::ONE)};
         uint32_t output_index{0};
         for (const CAmount input_value : input_values) {
             const COutPoint prevout{txid, output_index++};
             inputs.AddCoin(prevout, Coin{{input_value, CScript() << OP_TRUE}, /*nHeightIn=*/1, coinbase}, /*possible_overwrite=*/false);
-            mtx.vin.emplace_back(prevout);
+            vin.emplace_back(prevout);
         }
-        mtx.vout.emplace_back(output_value, CScript() << OP_TRUE);
+        const CTransaction tx{
+            /*inputs=*/std::move(vin),
+            /*outputs=*/{CTxOut{output_value, CScript() << OP_TRUE}},
+        };
 
         TxValidationState state;
         CAmount txfee{0};
-        BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction{mtx}, state, inputs, spend_height, txfee));
+        BOOST_CHECK(!Consensus::CheckTxInputs(tx, state, inputs, spend_height, txfee));
         BOOST_CHECK(state.IsInvalid());
         BOOST_CHECK_EQUAL(state.GetResult(), expected_result);
         BOOST_CHECK_EQUAL(state.GetRejectReason(), expected_reason);
@@ -925,13 +934,18 @@ BOOST_AUTO_TEST_CASE(isfinaltx_sequences_test)
     // Every transaction here has the same unsatisfied nLockTime, so only the
     // sequences decide the outcome.
     auto check_final{[](const std::vector<uint32_t>& sequences, bool expected_final) {
-        CMutableTransaction mtx;
-        mtx.nLockTime = height;
+        std::vector<CTxIn> vin;
         for (const uint32_t sequence : sequences) {
-            mtx.vin.emplace_back(COutPoint{}, CScript{}, sequence);
+            vin.emplace_back(COutPoint{}, CScript{}, sequence);
         }
+        const CTransaction tx{
+            /*inputs=*/std::move(vin),
+            /*outputs=*/{},
+            /*version=*/CTransaction::CURRENT_VERSION,
+            /*locktime=*/height,
+        };
 
-        BOOST_CHECK_EQUAL(IsFinalTx(CTransaction{mtx}, /*nBlockHeight=*/height, /*nBlockTime=*/0), expected_final);
+        BOOST_CHECK_EQUAL(IsFinalTx(tx, /*nBlockHeight=*/height, /*nBlockTime=*/0), expected_final);
     }};
 
     check_final(/*sequences=*/{CTxIn::SEQUENCE_FINAL, CTxIn::SEQUENCE_FINAL}, /*expected_final=*/true);
@@ -948,13 +962,15 @@ BOOST_AUTO_TEST_CASE(calculatesequencelocks_tx_version_test)
     // A single input with a height-based relative locktime of one block. Only the
     // height branch is taken, so the block index is never dereferenced.
     auto check_min_height{[](uint32_t version, int expected_min_height) {
-        CMutableTransaction mtx;
-        mtx.version = version;
-        mtx.vin.emplace_back(COutPoint{}, CScript{}, /*nSequenceIn=*/1);
+        const CTransaction tx{
+            /*inputs=*/{CTxIn{COutPoint{}, CScript{}, /*nSequenceIn=*/1}},
+            /*outputs=*/{},
+            version,
+        };
 
         std::vector<int> prev_heights{coin_height};
         const CBlockIndex block{};
-        const auto lock_pair{CalculateSequenceLocks(CTransaction{mtx}, LOCKTIME_VERIFY_SEQUENCE, prev_heights, block)};
+        const auto lock_pair{CalculateSequenceLocks(tx, LOCKTIME_VERIFY_SEQUENCE, prev_heights, block)};
         BOOST_CHECK_EQUAL(lock_pair.first, expected_min_height);
     }};
 
@@ -967,10 +983,10 @@ BOOST_AUTO_TEST_CASE(calculatesequencelocks_tx_version_test)
 
 BOOST_AUTO_TEST_CASE(getvalueout_out_of_range_throws)
 {
-    CMutableTransaction mtx;
-    mtx.vout.emplace_back(MAX_MONEY + 1, CScript() << OP_TRUE);
-
-    const CTransaction tx{mtx};
+    const CTransaction tx{
+        /*inputs=*/{},
+        /*outputs=*/{CTxOut{MAX_MONEY + 1, CScript() << OP_TRUE}},
+    };
     BOOST_CHECK_EXCEPTION(tx.GetValueOut(), std::runtime_error, HasReason("GetValueOut: value out of range"));
 }
 
@@ -1131,12 +1147,12 @@ BOOST_AUTO_TEST_CASE(spends_witness_prog)
 BOOST_AUTO_TEST_CASE(tx_malformed_serialization)
 {
     // A transaction with one input, one output and a one-element witness.
-    CMutableTransaction mtx;
-    mtx.vin.resize(1);
-    mtx.vin[0].scriptWitness = CScriptWitness{{{0xaa}}};
-    mtx.vout.emplace_back(1, CScript{} << OP_TRUE);
+    const CTransaction tx_witness{
+        /*inputs=*/{CTxIn{COutPoint{}, CScript{}, CTxIn::SEQUENCE_FINAL, CScriptWitness{{{0xaa}}}}},
+        /*outputs=*/{CTxOut{1, CScript{} << OP_TRUE}},
+    };
     DataStream ser;
-    ser << TX_WITH_WITNESS(mtx);
+    ser << TX_WITH_WITNESS(tx_witness);
 
     CMutableTransaction tx;
     DataStream{std::span{ser}} >> TX_WITH_WITNESS(tx);
@@ -1150,7 +1166,7 @@ BOOST_AUTO_TEST_CASE(tx_malformed_serialization)
 
     // A flag other than 1 is unknown, including one without the witness bit.
     DataStream bad_flag;
-    bad_flag << mtx.version << uint8_t{0x00} << uint8_t{0x02} << mtx.vin << mtx.vout << mtx.vin[0].scriptWitness << mtx.nLockTime;
+    bad_flag << tx_witness.version << uint8_t{0x00} << uint8_t{0x02} << tx_witness.vin << tx_witness.vout << tx_witness.vin[0].scriptWitness << tx_witness.nLockTime;
     BOOST_CHECK_EXCEPTION(bad_flag >> TX_WITH_WITNESS(tx), std::ios_base::failure, HasReason{"Unknown transaction optional data"});
 }
 
