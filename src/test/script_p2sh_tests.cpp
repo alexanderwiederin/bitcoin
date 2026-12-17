@@ -39,20 +39,17 @@ static std::vector<unsigned char> Serialize(const CScript& s)
 static bool Verify(const CScript& scriptSig, const CScript& scriptPubKey, bool fStrict, ScriptError& err)
 {
     // Create dummy to/from transactions:
-    CMutableTransaction txFrom;
-    txFrom.vout = {
-        CTxOut{-1, scriptPubKey},
+    const CTransaction txFrom{
+        /*inputs=*/{},
+        /*outputs=*/{CTxOut{-1, scriptPubKey}},
     };
 
-    CMutableTransaction txTo;
-    txTo.vin = {
-        CTxIn{COutPoint{txFrom.GetHash(), 0}, scriptSig},
-    };
-    txTo.vout = {
-        CTxOut{1, CScript{}},
+    const CTransaction txTo{
+        /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 0}, scriptSig}},
+        /*outputs=*/{CTxOut{1, CScript{}}},
     };
 
-    return VerifyScript(scriptSig, scriptPubKey, nullptr, fStrict ? SCRIPT_VERIFY_P2SH : SCRIPT_VERIFY_NONE, MutableTransactionSignatureChecker(&txTo, 0, txFrom.vout[0].nValue, MissingDataBehavior::ASSERT_FAIL), &err);
+    return VerifyScript(scriptSig, scriptPubKey, nullptr, fStrict ? SCRIPT_VERIFY_P2SH : SCRIPT_VERIFY_NONE, TransactionSignatureChecker(&txTo, 0, txFrom.vout[0].nValue, MissingDataBehavior::ASSERT_FAIL), &err);
 }
 
 
@@ -87,19 +84,21 @@ BOOST_AUTO_TEST_CASE(sign)
         evalScripts[i] = GetScriptForDestination(ScriptHash(standardScripts[i]));
     }
 
-    CMutableTransaction txFrom;  // Funding transaction:
-    std::string reason;
-    txFrom.vout = {
-        CTxOut{COIN, evalScripts[0]},
-        CTxOut{COIN, evalScripts[1]},
-        CTxOut{COIN, evalScripts[2]},
-        CTxOut{COIN, evalScripts[3]},
-        CTxOut{COIN, standardScripts[0]},
-        CTxOut{COIN, standardScripts[1]},
-        CTxOut{COIN, standardScripts[2]},
-        CTxOut{COIN, standardScripts[3]},
+    const CTransaction txFrom{ // Funding transaction:
+        /*inputs=*/{},
+        /*outputs=*/{
+            CTxOut{COIN, evalScripts[0]},
+            CTxOut{COIN, evalScripts[1]},
+            CTxOut{COIN, evalScripts[2]},
+            CTxOut{COIN, evalScripts[3]},
+            CTxOut{COIN, standardScripts[0]},
+            CTxOut{COIN, standardScripts[1]},
+            CTxOut{COIN, standardScripts[2]},
+            CTxOut{COIN, standardScripts[3]},
+        },
     };
-    BOOST_CHECK(IsStandardTx(CTransaction(txFrom), reason));
+    std::string reason;
+    BOOST_CHECK(IsStandardTx(txFrom, reason));
 
     CMutableTransaction txTo[8]; // Spending transactions
     for (uint32_t i = 0; i < 8; i++)
@@ -114,7 +113,7 @@ BOOST_AUTO_TEST_CASE(sign)
     for (int i = 0; i < 8; i++)
     {
         SignatureData empty;
-        BOOST_CHECK_MESSAGE(SignSignature(keystore, CTransaction(txFrom), txTo[i], 0, SIGHASH_ALL, empty), strprintf("SignSignature %d", i));
+        BOOST_CHECK_MESSAGE(SignSignature(keystore, txFrom, txTo[i], 0, SIGHASH_ALL, empty), strprintf("SignSignature %d", i));
     }
     // All of the above should be OK, and the txTos have valid signatures
     // Check to make sure signature verification fails if we use the wrong ScriptSig:
@@ -189,15 +188,17 @@ BOOST_AUTO_TEST_CASE(set)
         BOOST_CHECK(keystore.AddCScript(inner[i]));
     }
 
-    CMutableTransaction txFrom;  // Funding transaction:
-    std::string reason;
-    txFrom.vout = {
-        CTxOut{CENT, outer[0]},
-        CTxOut{CENT, outer[1]},
-        CTxOut{CENT, outer[2]},
-        CTxOut{CENT, outer[3]},
+    const CTransaction txFrom{ // Funding transaction:
+        /*inputs=*/{},
+        /*outputs=*/{
+            CTxOut{CENT, outer[0]},
+            CTxOut{CENT, outer[1]},
+            CTxOut{CENT, outer[2]},
+            CTxOut{CENT, outer[3]},
+        },
     };
-    BOOST_CHECK(IsStandardTx(CTransaction(txFrom), reason));
+    std::string reason;
+    BOOST_CHECK(IsStandardTx(txFrom, reason));
 
     CMutableTransaction txTo[4]; // Spending transactions
     for (uint32_t i = 0; i < 4; i++)
@@ -212,7 +213,7 @@ BOOST_AUTO_TEST_CASE(set)
     for (int i = 0; i < 4; i++)
     {
         SignatureData empty;
-        BOOST_CHECK_MESSAGE(SignSignature(keystore, CTransaction(txFrom), txTo[i], 0, SIGHASH_ALL, empty), strprintf("SignSignature %d", i));
+        BOOST_CHECK_MESSAGE(SignSignature(keystore, txFrom, txTo[i], 0, SIGHASH_ALL, empty), strprintf("SignSignature %d", i));
         BOOST_CHECK_MESSAGE(IsStandardTx(CTransaction(txTo[i]), /*permit_bare_multisig=*/true, reason), strprintf("txTo[%d].IsStandard", i));
         bool no_pbms_is_std = IsStandardTx(CTransaction(txTo[i]), /*permit_bare_multisig=*/false, reason);
         BOOST_CHECK_MESSAGE((i == 0 ? no_pbms_is_std : !no_pbms_is_std), strprintf("txTo[%d].IsStandard(permbaremulti=false)", i));
@@ -332,21 +333,23 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
     CScript witnessUnknown;
     witnessUnknown << OP_16 << ToByteVector(uint256::ONE);
 
-    CMutableTransaction txFrom;
-    txFrom.vout = {
-        /*[0]=*/ CTxOut{1000, GetScriptForDestination(ScriptHash(pay1))}, // P2SH (OP_CHECKSIG)
-        /*[1]=*/ CTxOut{2000, pay1}, // ordinary OP_CHECKSIG
-        /*[2]=*/ CTxOut{3000, pay1of3}, // ordinary OP_CHECKMULTISIG
-        /*[3]=*/ CTxOut{4000, GetScriptForDestination(ScriptHash(oneAndTwo))},
-        /*[4]=*/ CTxOut{5000, GetScriptForDestination(ScriptHash(fifteenSigops))},
-        /*[5]=*/ CTxOut{5000, GetScriptForDestination(ScriptHash(sixteenSigops))},
-        /*[6]=*/ CTxOut{3000, GetScriptForDestination(ScriptHash(twentySigops))},
-        /*[7]=*/ CTxOut{1000, no_sigops},
-        /*[8]=*/ CTxOut{1000, GetScriptForDestination(ScriptHash(op_return_script))},
-        /*[9]=*/ CTxOut{1000, witnessUnknown},
+    const CTransaction txFrom{
+        /*inputs=*/{},
+        /*outputs=*/{
+            /*[0]=*/ CTxOut{1000, GetScriptForDestination(ScriptHash(pay1))}, // P2SH (OP_CHECKSIG)
+            /*[1]=*/ CTxOut{2000, pay1}, // ordinary OP_CHECKSIG
+            /*[2]=*/ CTxOut{3000, pay1of3}, // ordinary OP_CHECKMULTISIG
+            /*[3]=*/ CTxOut{4000, GetScriptForDestination(ScriptHash(oneAndTwo))},
+            /*[4]=*/ CTxOut{5000, GetScriptForDestination(ScriptHash(fifteenSigops))},
+            /*[5]=*/ CTxOut{5000, GetScriptForDestination(ScriptHash(sixteenSigops))},
+            /*[6]=*/ CTxOut{3000, GetScriptForDestination(ScriptHash(twentySigops))},
+            /*[7]=*/ CTxOut{1000, no_sigops},
+            /*[8]=*/ CTxOut{1000, GetScriptForDestination(ScriptHash(op_return_script))},
+            /*[9]=*/ CTxOut{1000, witnessUnknown},
+        },
     };
 
-    AddCoins(coins, CTransaction(txFrom), /*nHeight=*/0);
+    AddCoins(coins, txFrom, /*nHeight=*/0);
 
     {
         CMutableTransaction txTo;
@@ -362,11 +365,11 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
             CTxIn{COutPoint{txFrom.GetHash(), 4}},
         };
         SignatureData empty;
-        BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, /*nIn=*/0, SIGHASH_ALL, empty));
+        BOOST_CHECK(SignSignature(keystore, txFrom, txTo, /*nIn=*/0, SIGHASH_ALL, empty));
         SignatureData empty_b;
-        BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, /*nIn=*/1, SIGHASH_ALL, empty_b));
+        BOOST_CHECK(SignSignature(keystore, txFrom, txTo, /*nIn=*/1, SIGHASH_ALL, empty_b));
         SignatureData empty_c;
-        BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, /*nIn=*/2, SIGHASH_ALL, empty_c));
+        BOOST_CHECK(SignSignature(keystore, txFrom, txTo, /*nIn=*/2, SIGHASH_ALL, empty_c));
         // SignSignature doesn't know how to sign these. We're
         // not testing validating signatures, so just create
         // dummy signatures that DO include the correct P2SH scripts:
@@ -379,76 +382,63 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
     }
 
     {
-        CMutableTransaction coinbase_tx_mut;
-        coinbase_tx_mut.vin = {
-            CTxIn{COutPoint{}},
+        const CTransaction coinbase_tx{
+            /*inputs=*/{CTxIn{COutPoint{}}},
+            /*outputs=*/{},
         };
-        CTransaction coinbase_tx{coinbase_tx_mut};
         BOOST_CHECK(coinbase_tx.IsCoinBase());
         BOOST_CHECK_EQUAL(GetP2SHSigOpCount(coinbase_tx, coins), 0U);
     }
 
     // TxoutType::SCRIPTHASH
     {
-        CMutableTransaction txToNonStd1;
-        txToNonStd1.vout = {
-            CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
-        };
-        txToNonStd1.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 5}, CScript{} << std::vector<unsigned char>(sixteenSigops.begin(), sixteenSigops.end())},
+        const CTransaction txToNonStd1{
+            /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 5}, CScript{} << std::vector<unsigned char>(sixteenSigops.begin(), sixteenSigops.end())}},
+            /*outputs=*/{CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))}},
         };
 
-        const auto txToNonStd1_res = ::ValidateInputsStandardness(CTransaction(txToNonStd1), coins);
+        const auto txToNonStd1_res = ::ValidateInputsStandardness(txToNonStd1, coins);
         BOOST_CHECK(txToNonStd1_res.IsInvalid());
         BOOST_CHECK_EQUAL(txToNonStd1_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txToNonStd1_res.GetDebugMessage(), "p2sh redeemscript sigops exceed limit (input 0: 16 > 15)");
 
-        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(CTransaction(txToNonStd1), coins), 16U);
+        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(txToNonStd1, coins), 16U);
     }
 
     {
-        CMutableTransaction txToNonStd2;
-        txToNonStd2.vout = {
-            CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
-        };
-        txToNonStd2.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 6}, CScript{} << std::vector<unsigned char>(twentySigops.begin(), twentySigops.end())},
+        const CTransaction txToNonStd2{
+            /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 6}, CScript{} << std::vector<unsigned char>(twentySigops.begin(), twentySigops.end())}},
+            /*outputs=*/{CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))}},
         };
 
-        const auto txToNonStd2_res = ::ValidateInputsStandardness(CTransaction(txToNonStd2), coins);
+        const auto txToNonStd2_res = ::ValidateInputsStandardness(txToNonStd2, coins);
         BOOST_CHECK(txToNonStd2_res.IsInvalid());
         BOOST_CHECK_EQUAL(txToNonStd2_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txToNonStd2_res.GetDebugMessage(), "p2sh redeemscript sigops exceed limit (input 0: 20 > 15)");
-        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(CTransaction(txToNonStd2), coins), 20U);
+        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(txToNonStd2, coins), 20U);
     }
 
     {
-        CMutableTransaction txToNonStd2_no_scriptSig;
-        txToNonStd2_no_scriptSig.vout = {
-            CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
-        };
-        txToNonStd2_no_scriptSig.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 6}},
+        const CTransaction txToNonStd2_no_scriptSig{
+            /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 6}}},
+            /*outputs=*/{CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))}},
         };
 
-        const auto txToNonStd2_no_scriptSig_res = ::ValidateInputsStandardness(CTransaction(txToNonStd2_no_scriptSig), coins);
+        const auto txToNonStd2_no_scriptSig_res = ::ValidateInputsStandardness(txToNonStd2_no_scriptSig, coins);
         BOOST_CHECK(txToNonStd2_no_scriptSig_res.IsInvalid());
         BOOST_CHECK_EQUAL(txToNonStd2_no_scriptSig_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txToNonStd2_no_scriptSig_res.GetDebugMessage(), "input 0 P2SH redeemscript missing");
-        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(CTransaction(txToNonStd2_no_scriptSig), coins), 0U);
+        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(txToNonStd2_no_scriptSig, coins), 0U);
     }
 
     // TxoutType::NONSTANDARD
     {
-        CMutableTransaction txToNonStd3;
-        txToNonStd3.vout = {
-            CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
-        };
-        txToNonStd3.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 7}},
+        const CTransaction txToNonStd3{
+            /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 7}}},
+            /*outputs=*/{CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))}},
         };
 
-        const auto txToNonStd3_res = ::ValidateInputsStandardness(CTransaction(txToNonStd3), coins);
+        const auto txToNonStd3_res = ::ValidateInputsStandardness(txToNonStd3, coins);
         BOOST_CHECK(txToNonStd3_res.IsInvalid());
         BOOST_CHECK_EQUAL(txToNonStd3_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txToNonStd3_res.GetDebugMessage(), "input 0 script unknown");
@@ -456,15 +446,12 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
 
     // TxoutType::INCORRECT_SCRIPTSIG
     {
-        CMutableTransaction txToNonStd4;
-        txToNonStd4.vout = {
-            CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
-        };
-        txToNonStd4.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 8}, op_return_script},
+        const CTransaction txToNonStd4{
+            /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 8}, op_return_script}},
+            /*outputs=*/{CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))}},
         };
 
-        const auto txToNonStd4_res = ::ValidateInputsStandardness(CTransaction(txToNonStd4), coins);
+        const auto txToNonStd4_res = ::ValidateInputsStandardness(txToNonStd4, coins);
         BOOST_CHECK(txToNonStd4_res.IsInvalid());
         BOOST_CHECK_EQUAL(txToNonStd4_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txToNonStd4_res.GetDebugMessage(), "p2sh scriptsig malformed (input 0: OP_RETURN was encountered)");
@@ -472,14 +459,11 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
 
     // TxoutType::WITNESS_UNKNOWN
     {
-        CMutableTransaction txWitnessUnknown;
-        txWitnessUnknown.vout = {
-            CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
+        const CTransaction txWitnessUnknown{
+            /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), 9}}},
+            /*outputs=*/{CTxOut{1000, GetScriptForDestination(PKHash(key[1].GetPubKey()))}},
         };
-        txWitnessUnknown.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 9}},
-        };
-        const auto txWitnessUnknown_res = ::ValidateInputsStandardness(CTransaction(txWitnessUnknown), coins);
+        const auto txWitnessUnknown_res = ::ValidateInputsStandardness(txWitnessUnknown, coins);
         BOOST_CHECK(txWitnessUnknown_res.IsInvalid());
         BOOST_CHECK_EQUAL(txWitnessUnknown_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txWitnessUnknown_res.GetDebugMessage(), "input 0 witness program is undefined");
