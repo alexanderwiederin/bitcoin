@@ -200,22 +200,17 @@ BOOST_AUTO_TEST_CASE(set)
     std::string reason;
     BOOST_CHECK(IsStandardTx(txFrom, reason));
 
-    CMutableTransaction txTo[4]; // Spending transactions
     for (uint32_t i = 0; i < 4; i++)
     {
-        txTo[i].vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), i}},
-        };
-        txTo[i].vout = {
-            CTxOut{1 * CENT, inner[i]},
-        };
-    }
-    for (int i = 0; i < 4; i++)
-    {
-        SignatureData empty;
-        BOOST_CHECK_MESSAGE(SignSignature(keystore, txFrom, txTo[i], 0, SIGHASH_ALL, empty), strprintf("SignSignature %d", i));
-        BOOST_CHECK_MESSAGE(IsStandardTx(CTransaction(txTo[i]), /*permit_bare_multisig=*/true, reason), strprintf("txTo[%d].IsStandard", i));
-        bool no_pbms_is_std = IsStandardTx(CTransaction(txTo[i]), /*permit_bare_multisig=*/false, reason);
+        const auto txTo{SignInput(keystore, txFrom,
+                                  CTransaction{
+                                      /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), i}}},
+                                      /*outputs=*/{CTxOut{1 * CENT, inner[i]}},
+                                  },
+                                  /*nIn=*/0)};
+        BOOST_REQUIRE_MESSAGE(txTo, strprintf("SignSignature %d", i));
+        BOOST_CHECK_MESSAGE(IsStandardTx(*txTo, /*permit_bare_multisig=*/true, reason), strprintf("txTo[%d].IsStandard", i));
+        bool no_pbms_is_std = IsStandardTx(*txTo, /*permit_bare_multisig=*/false, reason);
         BOOST_CHECK_MESSAGE((i == 0 ? no_pbms_is_std : !no_pbms_is_std), strprintf("txTo[%d].IsStandard(permbaremulti=false)", i));
     }
 }
@@ -352,33 +347,31 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
     AddCoins(coins, txFrom, /*nHeight=*/0);
 
     {
-        CMutableTransaction txTo;
-        txTo.vout = {
-            CTxOut{-1, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
+        const CTransaction unsigned_tx{
+            /*inputs=*/{
+                CTxIn{COutPoint{txFrom.GetHash(), 0}},
+                CTxIn{COutPoint{txFrom.GetHash(), 1}},
+                CTxIn{COutPoint{txFrom.GetHash(), 2}},
+                // SignSignature doesn't know how to sign these. We're
+                // not testing validating signatures, so just create
+                // dummy signatures that DO include the correct P2SH scripts:
+                CTxIn{COutPoint{txFrom.GetHash(), 3}, CScript{} << OP_11 << OP_11 << std::vector<unsigned char>(oneAndTwo.begin(), oneAndTwo.end())},
+                CTxIn{COutPoint{txFrom.GetHash(), 4}, CScript{} << std::vector<unsigned char>(fifteenSigops.begin(), fifteenSigops.end())},
+            },
+            /*outputs=*/{
+                CTxOut{-1, GetScriptForDestination(PKHash(key[1].GetPubKey()))},
+            },
         };
+        const auto signed_a{SignInput(keystore, txFrom, unsigned_tx, /*nIn=*/0)};
+        BOOST_REQUIRE(signed_a);
+        const auto signed_b{SignInput(keystore, txFrom, *signed_a, /*nIn=*/1)};
+        BOOST_REQUIRE(signed_b);
+        const auto txTo{SignInput(keystore, txFrom, *signed_b, /*nIn=*/2)};
+        BOOST_REQUIRE(txTo);
 
-        txTo.vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), 0}},
-            CTxIn{COutPoint{txFrom.GetHash(), 1}},
-            CTxIn{COutPoint{txFrom.GetHash(), 2}},
-            CTxIn{COutPoint{txFrom.GetHash(), 3}},
-            CTxIn{COutPoint{txFrom.GetHash(), 4}},
-        };
-        SignatureData empty;
-        BOOST_CHECK(SignSignature(keystore, txFrom, txTo, /*nIn=*/0, SIGHASH_ALL, empty));
-        SignatureData empty_b;
-        BOOST_CHECK(SignSignature(keystore, txFrom, txTo, /*nIn=*/1, SIGHASH_ALL, empty_b));
-        SignatureData empty_c;
-        BOOST_CHECK(SignSignature(keystore, txFrom, txTo, /*nIn=*/2, SIGHASH_ALL, empty_c));
-        // SignSignature doesn't know how to sign these. We're
-        // not testing validating signatures, so just create
-        // dummy signatures that DO include the correct P2SH scripts:
-        txTo.vin[3].scriptSig << OP_11 << OP_11 << std::vector<unsigned char>(oneAndTwo.begin(), oneAndTwo.end());
-        txTo.vin[4].scriptSig << std::vector<unsigned char>(fifteenSigops.begin(), fifteenSigops.end());
-
-        BOOST_CHECK(::ValidateInputsStandardness(CTransaction(txTo), coins).IsValid());
+        BOOST_CHECK(::ValidateInputsStandardness(*txTo, coins).IsValid());
         // 22 P2SH sigops for all inputs (1 for vin[0], 6 for vin[3], 15 for vin[4]
-        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(CTransaction(txTo), coins), 22U);
+        BOOST_CHECK_EQUAL(GetP2SHSigOpCount(*txTo, coins), 22U);
     }
 
     {
