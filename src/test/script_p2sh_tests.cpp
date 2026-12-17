@@ -100,20 +100,17 @@ BOOST_AUTO_TEST_CASE(sign)
     std::string reason;
     BOOST_CHECK(IsStandardTx(txFrom, reason));
 
-    CMutableTransaction txTo[8]; // Spending transactions
+    std::vector<CTransaction> txTo; // Spending transactions
     for (uint32_t i = 0; i < 8; i++)
     {
-        txTo[i].vin = {
-            CTxIn{COutPoint{txFrom.GetHash(), i}},
-        };
-        txTo[i].vout = {
-            CTxOut{1, CScript{}},
-        };
-    }
-    for (int i = 0; i < 8; i++)
-    {
-        SignatureData empty;
-        BOOST_CHECK_MESSAGE(SignSignature(keystore, txFrom, txTo[i], 0, SIGHASH_ALL, empty), strprintf("SignSignature %d", i));
+        const auto signed_tx{SignInput(keystore, txFrom,
+                                       CTransaction{
+                                           /*inputs=*/{CTxIn{COutPoint{txFrom.GetHash(), i}}},
+                                           /*outputs=*/{CTxOut{1, CScript{}}},
+                                       },
+                                       /*nIn=*/0)};
+        BOOST_REQUIRE_MESSAGE(signed_tx, strprintf("SignSignature %d", i));
+        txTo.push_back(*signed_tx);
     }
     // All of the above should be OK, and the txTos have valid signatures
     // Check to make sure signature verification fails if we use the wrong ScriptSig:
@@ -122,14 +119,15 @@ BOOST_AUTO_TEST_CASE(sign)
         PrecomputedTransactionData txdata(txTo[i]);
         for (int j = 0; j < 8; j++)
         {
-            CScript sigSave = txTo[i].vin[0].scriptSig;
-            txTo[i].vin[0].scriptSig = txTo[j].vin[0].scriptSig;
-            bool sigOK = !CScriptCheck(txFrom.vout[txTo[i].vin[0].prevout.n], CTransaction(txTo[i]), signature_cache, 0, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_STRICTENC, false, &txdata)().has_value();
+            const CTransaction tx{
+                /*inputs=*/{CTxIn{txTo[i].vin[0].prevout, txTo[j].vin[0].scriptSig}},
+                /*outputs=*/txTo[i].vout,
+            };
+            bool sigOK = !CScriptCheck(txFrom.vout[tx.vin[0].prevout.n], tx, signature_cache, 0, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_STRICTENC, false, &txdata)().has_value();
             if (i == j)
                 BOOST_CHECK_MESSAGE(sigOK, strprintf("VerifySignature %d %d", i, j));
             else
                 BOOST_CHECK_MESSAGE(!sigOK, strprintf("VerifySignature %d %d", i, j));
-            txTo[i].vin[0].scriptSig = sigSave;
         }
     }
 }
