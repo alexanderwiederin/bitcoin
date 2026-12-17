@@ -9,6 +9,7 @@
 #include <script/sign.h>
 
 #include <array>
+#include <optional>
 
 class FillableSigningProvider;
 class CCoinsViewCache;
@@ -49,5 +50,14 @@ bool SignSignature(const SigningProvider &provider, const CScript& fromPubKey, C
                    unsigned int nIn, const CAmount& amount, int nHashType, SignatureData& sig_data);
 bool SignSignature(const SigningProvider &provider, const CTransaction& txFrom, CMutableTransaction& txTo,
                    unsigned int nIn, int nHashType, SignatureData& sig_data);
+
+/**
+ * Sign input `nIn` of `txTo`, which spends an output of `txFrom`.
+ *
+ * @return The signed transaction, or std::nullopt if the produced script does not entirely satisfy
+ *         the spent output.
+ **/
+std::optional<CTransaction> SignInput(const SigningProvider& provider, const CTransaction& txFrom, const CTransaction& txTo,
+                                      unsigned int nIn, int nHashType = SIGHASH_ALL);
 
 #endif // BITCOIN_TEST_UTIL_TRANSACTION_UTILS_H

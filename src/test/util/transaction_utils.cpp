@@ -106,3 +106,11 @@ bool SignSignature(const SigningProvider &provider, const CTransaction& txFrom, 
 
     return SignSignature(provider, txout.scriptPubKey, txTo, nIn, txout.nValue, nHashType, sig_data);
 }
+
+std::optional<CTransaction> SignInput(const SigningProvider& provider, const CTransaction& txFrom, const CTransaction& txTo, unsigned int nIn, int nHashType)
+{
+    CMutableTransaction mtx{txTo};
+    SignatureData sig_data;
+    if (!SignSignature(provider, txFrom, mtx, nIn, nHashType, sig_data)) return std::nullopt;
+    return CTransaction{std::move(mtx)};
+}
